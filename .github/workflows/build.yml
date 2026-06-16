@@ -326,8 +326,11 @@ jobs:
             fi
 
             # 追加新记录，保留最近 20 条（最新在前）
+            # 注意：jq 的 unique_by 会按 run_id 升序重排，若直接 .[0:20] 会保留
+            # 最旧的 20 条、把本次最新构建裁掉，导致 bot 查不到。故去重后按 run_id
+            # 数值降序排列，再取前 20 条，确保最新记录在最前且不被丢弃。
             NEW_ARR=$(echo "$EXISTING_ARR" | jq --argjson e "$NEW_ENTRY" \
-              '[$e] + . | unique_by(.run_id) | .[0:20]')
+              '[$e] + . | unique_by(.run_id) | sort_by(.run_id | tonumber) | reverse | .[0:20]')
 
             ENCODED=$(echo "$NEW_ARR" | base64 -w 0)
 
