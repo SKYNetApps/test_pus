@@ -55,8 +55,8 @@ jobs:
           - platform: android
             os: ubuntu-latest
           - platform: macos
-            os: macos-latest      # Apple Silicon (arm64)。注：不加 Intel(macos-13)——
-            arch: arm64           # GitHub Intel runner 稀缺且在退役，常年排不到队卡死。
+            os: macos-latest      # 在 Apple Silicon runner 上构建 universal dmg
+                                  # (arm64+x86_64)，单包通用，避免依赖稀缺的 Intel runner。
           - platform: windows
             os: Windows-2022
             arch: amd64
