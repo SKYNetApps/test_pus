@@ -54,6 +54,12 @@ jobs:
         include:
           - platform: android
             os: ubuntu-latest
+          - platform: macos
+            os: macos-latest      # Apple Silicon (arm64)
+            arch: arm64
+          - platform: macos
+            os: macos-13          # Intel (amd64)
+            arch: amd64
           - platform: windows
             os: Windows-2022
             arch: amd64
