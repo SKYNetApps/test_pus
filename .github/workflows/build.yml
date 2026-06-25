@@ -55,11 +55,8 @@ jobs:
           - platform: android
             os: ubuntu-latest
           - platform: macos
-            os: macos-latest      # Apple Silicon (arm64)
-            arch: arm64
-          - platform: macos
-            os: macos-13          # Intel (amd64)
-            arch: amd64
+            os: macos-latest      # Apple Silicon (arm64)。注：不加 Intel(macos-13)——
+            arch: arm64           # GitHub Intel runner 稀缺且在退役，常年排不到队卡死。
           - platform: windows
             os: Windows-2022
             arch: amd64
