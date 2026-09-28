@@ -35,7 +35,7 @@ jobs:
         uses: subosito/flutter-action@v2
         with:
           channel: stable
-          flutter-version: 3.41.9
+          flutter-version: 3.44.4
           cache: true
 
       - name: Install dependencies
@@ -134,11 +134,12 @@ jobs:
         uses: subosito/flutter-action@v2
         with:
           channel: stable
-          flutter-version: 3.41.9
+          flutter-version: 3.44.4
           cache: true
 
       - name: Setup NDK
         if: matrix.platform == 'android'
+        id: ndk
         uses: nttld/setup-ndk@v1
         with:
           ndk-version: r28c
@@ -175,6 +176,10 @@ jobs:
         run: dart run brands/gen_env.dart
 
       - name: Build
+        env:
+          # Go 内核与 JNI 层必须用同一个 NDK：runner 自带的 ANDROID_NDK 指向预装的旧版本（曾编出 27.x 的内核），
+          # 这里显式指向 setup-ndk 安装的 r28c（与 android/gradle/libs.versions.toml 的 ndkVersion 一致）。
+          ANDROID_NDK: ${{ steps.ndk.outputs.ndk-path }}
         run: dart setup.dart ${{ matrix.platform }} ${{ matrix.arch && format('--arch {0}', matrix.arch) || '' }} ${{ env.IS_STABLE == 'true' && '--env stable' || '' }}
 
       - name: Upload artifacts
