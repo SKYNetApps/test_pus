@@ -146,6 +146,16 @@ jobs:
           add-to-path: true
           link-to-sdk: true
 
+      - name: Setup Java 17 (Android)
+        # ubuntu-latest 已切到 Ubuntu 26.04，runner 默认 JDK 变成 25；项目的 Gradle 8.14.5 只支持到 Java 24，
+        # 在 JDK 25 上编译 .gradle.kts 时会直接报 "What went wrong: 25.0.5"。这里固定成项目实际使用的 JDK 17
+        # （sourceCompatibility / jvmTarget 均为 17，与之前 ubuntu-24.04 的默认 Temurin 17 一致）。
+        if: matrix.platform == 'android'
+        uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '17'
+
       - name: Enable git long paths (Windows)
         if: startsWith(matrix.os, 'Windows')
         run: git config --global core.longpaths true
