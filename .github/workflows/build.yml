@@ -1,6 +1,6 @@
 name: Build
-# 标题和日志都是公开的，不放品牌资料：用版本号 + build_id 区分是哪一次打包
-run-name: "${{ github.event_name == 'repository_dispatch' && format('{0} Build {1}', github.event.client_payload.version, github.event.client_payload.build_id) || github.ref_name }}"
+# 标题和日志都是公开的，不放品牌资料和 build_id：用版本号 + 运行编号区分是哪一次打包
+run-name: "${{ github.event_name == 'repository_dispatch' && format('{0} Build #{1}', github.event.client_payload.version, github.run_number) || github.ref_name }}"
 
 on:
   repository_dispatch:
@@ -12,7 +12,6 @@ on:
 env:
   IS_STABLE: ${{ (github.event_name == 'push' && !contains(github.ref, '-')) || github.event_name == 'repository_dispatch' }}
   BUILD_VERSION: ${{ github.event_name == 'repository_dispatch' && github.event.client_payload.version || github.ref_name }}
-  BUILD_ID: ${{ github.event.client_payload.build_id || '' }}
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
 
 
@@ -88,8 +87,17 @@ jobs:
           submodules: recursive
           fetch-depth: 1
 
-      # 品牌资料只从事件文件里读，不要用表达式拼进脚本，也不要放进 env：
-      # GitHub 会把展开后的脚本和 env 原样印在日志开头，那时候掩码还没登记。
+      # build_id 和品牌资料只从事件文件里读，不要用表达式拼进脚本，也不要直接写进 env：
+      # GitHub 会把展开后的脚本和 env 原样印在每一步的开头，那时候掩码还没登记。
+      - name: Load build id
+        shell: bash
+        run: |
+          id=$(jq -r '.client_payload.build_id // empty' "$GITHUB_EVENT_PATH" | tr -d '\r')
+          if [ -n "$id" ]; then
+            echo "::add-mask::$id"
+            echo "BUILD_ID=$id" >> "$GITHUB_ENV"
+          fi
+
       - name: Write brand config
         shell: bash
         run: |
@@ -118,7 +126,7 @@ jobs:
           jq -r '
             def ascii_id: gsub("[^A-Za-z0-9_.+-]"; "") | sub("^[^A-Za-z0-9]+"; "");
             (.name | ., ascii_id, (ascii_id | ascii_downcase | gsub("_"; "-")), (ascii_downcase | gsub("[ _]"; "-"))),
-            (del(.version) | .. | strings | ., (select(contains("://")) | split("://")[1] | split("/")[0] | split(":")[0]))
+            (del(.version) | .. | strings | ., scan("://(?:[^/@]*@)?([^/:?#]+)")[])
             | select(length >= 2)
             | "::add-mask::" + (gsub("%"; "%25") | gsub("\r"; "%0D") | gsub("\n"; "%0A"))
           ' brands/brand.json | tr -d '\r'
@@ -206,11 +214,19 @@ jobs:
           fi
 
       - name: Generate env and icons
+        run: dart run brands/gen_env.dart
+
+      # env.json 平时不会被打印，但编译失败时，有的工具会把整条命令连同参数一起输出。
+      # Flutter 传参用的是 base64("键=值")，和原值一起登记；去掉末尾的 =，它被转义成 \= 时也能对上。
+      - name: Mask env values
         shell: bash
         run: |
-          dart run brands/gen_env.dart
-          # env.json 平时不会被打印，但编译失败时有的工具会把整条命令连同参数一起输出，这里也登记掩码
-          jq -r 'del(.APP_ENV, .APP_VERSION, .BRAND_NAME) | .. | strings | select(length >= 2) | "::add-mask::" + .' env.json | tr -d '\r'
+          jq -r '
+            del(.APP_ENV, .APP_VERSION) | to_entries[]
+            | (select(.key != "BRAND_NAME") | .value), ("\(.key)=\(.value)" | @base64 | rtrimstr("=") | rtrimstr("="))
+            | select(length >= 2)
+            | "::add-mask::" + .
+          ' env.json | tr -d '\r'
 
       - name: Build
         env:
@@ -261,16 +277,14 @@ jobs:
       actions: write    # 删除 artifact 需要此权限
 
     steps:
-      # 掩码只在登记它的 job 里有效；安装包的文件名带品牌名，这里要再登记一次
-      - name: Mask brand name
+      # 环境变量和掩码只在登记它的 job 里有效，这里要重新取一次
+      - name: Load build id
         run: |
-          jq -r '
-            def ascii_id: gsub("[^A-Za-z0-9_.+-]"; "") | sub("^[^A-Za-z0-9]+"; "");
-            (.client_payload.brand.name // "")
-            | ., ascii_id, (ascii_id | ascii_downcase | gsub("_"; "-")), (ascii_downcase | gsub("[ _]"; "-"))
-            | select(length >= 2)
-            | "::add-mask::" + (gsub("%"; "%25") | gsub("\r"; "%0D") | gsub("\n"; "%0A"))
-          ' "$GITHUB_EVENT_PATH"
+          id=$(jq -r '.client_payload.build_id // empty' "$GITHUB_EVENT_PATH")
+          if [ -n "$id" ]; then
+            echo "::add-mask::$id"
+            echo "BUILD_ID=$id" >> "$GITHUB_ENV"
+          fi
 
       # ── 下载本次全部平台的 artifact ──────────────────────────────────────
       - name: Download all artifacts
@@ -280,8 +294,11 @@ jobs:
           pattern: artifact-*
           merge-multiple: false   # 保留各平台子目录
 
+      # 安装包的文件名以品牌名开头：先登记成掩码，列表里只留平台和后缀
       - name: List downloaded files
-        run: ls -lhR ./dist/
+        run: |
+          find ./dist -type f | sed 's#.*/##; s/%/%25/g; s/^/::add-mask::/'
+          find ./dist -type f -exec du -h {} + | sed -E 's#/[^/]*-(android|linux|macos|windows)([^/]*)$#/*-\1\2#'
 
       - name: Install sshpass (ensure SSH upload works)
         run: sudo apt-get update && sudo apt-get install -y sshpass
