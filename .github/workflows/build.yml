@@ -24,6 +24,12 @@ jobs:
     outputs:
       commit: ${{ steps.source.outputs.commit }}
     steps:
+      # 日志是公开的：先登记掩码再 checkout，原因见 build 任务里的 Load build id
+      - name: Mask build id
+        run: |
+          id=$(jq -r '.client_payload.build_id // empty' "$GITHUB_EVENT_PATH")
+          if [ -n "$id" ]; then echo "::add-mask::$id"; fi
+
       - name: Checkout source (private repo)
         uses: actions/checkout@v4
         with:
@@ -92,6 +98,18 @@ jobs:
             arch: amd64
 
     steps:
+      # build_id 和品牌资料只从事件文件里读，不要用表达式拼进脚本，也不要直接写进 env：
+      # GitHub 会把展开后的脚本和 env 原样印在每一步的开头，那时候掩码还没登记。
+      # 要放在 checkout 前面：checkout 会打印最新提交的标题，图标提交的标题里带着 build_id。
+      - name: Load build id
+        shell: bash
+        run: |
+          id=$(jq -r '.client_payload.build_id // empty' "$GITHUB_EVENT_PATH" | tr -d '\r')
+          if [ -n "$id" ]; then
+            echo "::add-mask::$id"
+            echo "BUILD_ID=$id" >> "$GITHUB_ENV"
+          fi
+
       - name: Checkout source (private repo)
         uses: actions/checkout@v4
         with:
@@ -101,17 +119,6 @@ jobs:
           ssh-key: ${{ secrets.DEPLOY_KEY }}
           submodules: recursive
           fetch-depth: 1
-
-      # build_id 和品牌资料只从事件文件里读，不要用表达式拼进脚本，也不要直接写进 env：
-      # GitHub 会把展开后的脚本和 env 原样印在每一步的开头，那时候掩码还没登记。
-      - name: Load build id
-        shell: bash
-        run: |
-          id=$(jq -r '.client_payload.build_id // empty' "$GITHUB_EVENT_PATH" | tr -d '\r')
-          if [ -n "$id" ]; then
-            echo "::add-mask::$id"
-            echo "BUILD_ID=$id" >> "$GITHUB_ENV"
-          fi
 
       - name: Write brand config
         shell: bash
