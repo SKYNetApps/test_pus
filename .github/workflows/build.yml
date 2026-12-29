@@ -261,14 +261,54 @@ jobs:
           ' env.json | tr -d '\r'
 
       - name: Build
+        if: matrix.os != 'macos-26-intel'
         env:
           # Go 内核与 JNI 层必须用同一个 NDK：runner 自带的 ANDROID_NDK 指向预装的旧版本（曾编出 27.x 的内核），
           # 这里显式指向 setup-ndk 安装的 r28c（与 android/gradle/libs.versions.toml 的 ndkVersion 一致）。
           ANDROID_NDK: ${{ steps.ndk.outputs.ndk-path }}
         run: dart setup.dart ${{ matrix.platform }} ${{ matrix.arch && format('--arch {0}', matrix.arch) || '' }} ${{ env.IS_STABLE == 'true' && '--env stable' || '' }}
 
+      # Intel 启动之后，Apple Silicon 仍可能分到机器，而且会先打完。这时停下 Intel，不让上传白等它。
+      # 查询放在后台：它卡住也不影响这边打包。
+      - name: Build (stop when Apple Silicon finishes first)
+        if: matrix.os == 'macos-26-intel'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          JOBS_API: repos/${{ github.repository }}/actions/runs/${{ github.run_id }}/attempts/${{ github.run_attempt }}/jobs?per_page=100
+        run: |
+          set -m    # 后台任务各自成组，停的时候连同它启动的子进程一起停
+          env -u GH_TOKEN dart setup.dart ${{ matrix.platform }} ${{ matrix.arch && format('--arch {0}', matrix.arch) || '' }} ${{ env.IS_STABLE == 'true' && '--env stable' || '' }} < /dev/null &
+          build=$!
+          (
+            while :; do
+              result=$(gh api "$JOBS_API" 2>/dev/null | jq -r '
+                [.jobs[] | select(.name | contains("macos-latest"))][0].conclusion // empty' 2>/dev/null) || result=
+              if [ "$result" = success ]; then
+                touch "$RUNNER_TEMP/apple_silicon_done"
+                kill -TERM -- "-$build" 2>/dev/null || true
+                sleep 10
+                kill -KILL -- "-$build" 2>/dev/null || true
+                exit 0
+              fi
+              sleep 30
+            done
+          ) &
+          watcher=$!
+
+          code=0
+          wait "$build" || code=$?
+          if [ -e "$RUNNER_TEMP/apple_silicon_done" ]; then
+            echo "Apple Silicon 的包已经打好，Intel 不用再打"
+            echo "USE_APPLE_SILICON=true" >> "$GITHUB_ENV"
+            exit 0
+          fi
+          kill -TERM -- "-$watcher" 2>/dev/null || true
+          exit "$code"
+
       - name: Upload artifacts
         id: upload
+        if: env.USE_APPLE_SILICON != 'true'
         uses: actions/upload-artifact@v4
         with:
           name: artifact-${{ matrix.platform }}${{ matrix.arch && format('-{0}', matrix.arch) || '' }}
@@ -277,6 +317,7 @@ jobs:
           retention-days: 1
 
       - name: Output artifact ID
+        if: env.USE_APPLE_SILICON != 'true'
         run: echo "artifact-id=${{ steps.upload.outputs.artifact-id }}" >> $GITHUB_STEP_SUMMARY
 
       - name: Cleanup build icon from repo
@@ -300,7 +341,7 @@ jobs:
   # （actions/runner-images#15291）。Intel 机器好分，但慢很多。所以：
   #   macos        先申请 Apple Silicon
   #   macos-wait   看它 3 分钟内有没有分到机器
-  #   macos-intel  没分到时启动
+  #   macos-intel  没分到时启动；之后 Apple Silicon 又分到机器并先打完，它就停下
   # 两边打出来的都是 universal dmg（arm64 + x86_64），artifact 同名，有一个成功就能上传。
   # 用了 Intel 的那次，macos 任务会显示为已取消，整次运行也就不是绿色的；包有没有发出去，看 ssh-deploy。
   macos:
