@@ -382,10 +382,12 @@ jobs:
     runs-on: ubuntu-latest
     # 要写 always()：两个 macOS 任务里通常有一个是「已取消」或「已跳过」，不写的话这里会跟着被跳过
     if: ${{ always() && github.actor == github.repository_owner && needs.build.result == 'success' && (needs.macos.result == 'success' || needs.macos-intel.result == 'success') }}
-    # 只在 ssh-deploy job 级别串行，不影响 build 矩阵并行
+    # 只在 ssh-deploy job 级别串行，不影响 build 矩阵并行。
+    # queue: max 不能省：默认只留一个排队的，几次打包同时轮到上传时，先排队的会被后来的顶掉，包就发不出去。
     concurrency:
       group: ssh-deploy-${{ github.repository }}
       cancel-in-progress: false
+      queue: max
     permissions:
       actions: write    # 删除 artifact 需要此权限
 
