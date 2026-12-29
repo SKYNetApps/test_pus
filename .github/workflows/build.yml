@@ -43,7 +43,20 @@ jobs:
           echo "commit=$commit" >> "$GITHUB_OUTPUT"
           echo "source commit: $commit"
 
+      # Flutter 的压缩包很大（Mac 版约 2 GB），没有缓存时要现下。这个 action 用的 curl 参数不管下载中途断线，
+      # 断一次整个打包就失败，所以失败时把这一步再跑一次。两处的参数要保持一致。
+      # 不要改成在 ~/.curlrc 里加 retry-all-errors：它的输出是重定向到文件的，重试会接在半截文件后面，包就坏了。
       - name: Setup Flutter
+        id: flutter
+        continue-on-error: true
+        uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          flutter-version: 3.44.4
+          cache: true
+
+      - name: Setup Flutter (retry)
+        if: steps.flutter.outcome == 'failure'
         uses: subosito/flutter-action@v2
         with:
           channel: stable
@@ -163,7 +176,18 @@ jobs:
           go-version: '1.24.0'
           cache-dependency-path: core/go.sum
 
+      # 失败时再跑一次，原因见 test 任务里的同名步骤
       - name: Setup Flutter
+        id: flutter
+        continue-on-error: true
+        uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          flutter-version: 3.44.4
+          cache: true
+
+      - name: Setup Flutter (retry)
+        if: steps.flutter.outcome == 'failure'
         uses: subosito/flutter-action@v2
         with:
           channel: stable
