@@ -82,14 +82,10 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
+        # macOS 单独成两个任务，见下面的 macos / macos-intel
         include:
           - platform: android
             os: ubuntu-latest
-          - platform: macos
-            # 用 Intel runner：macos-latest（Apple Silicon）经常分不到机器，排队 15 分钟后被 GitHub
-            # 取消（actions/runner-images#15291），上传要等全部平台，其他平台的包也跟着发不出去。
-            # 产物不变，仍是 universal dmg (arm64+x86_64)：内核交叉编译两个架构后合并，应用本来就编两个架构。
-            os: macos-26-intel
           - platform: windows
             os: Windows-2022
             arch: amd64
@@ -97,7 +93,8 @@ jobs:
             os: ubuntu-22.04
             arch: amd64
 
-    steps:
+    # 三个打包任务（build / macos / macos-intel）共用这一份步骤，改这里就都改了
+    steps: &build_steps
       # build_id 和品牌资料只从事件文件里读，不要用表达式拼进脚本，也不要直接写进 env：
       # GitHub 会把展开后的脚本和 env 原样印在每一步的开头，那时候掩码还没登记。
       # 要放在 checkout 前面：checkout 会打印最新提交的标题，图标提交的标题里带着 build_id。
@@ -296,12 +293,88 @@ jobs:
             echo "⚠️ $ICON_FILE 不存在，跳过清理"
           fi
 
+  # ── macOS：先用 Apple Silicon，分不到机器再用 Intel ─────────────────────
+  # macos-latest（Apple Silicon）打包快，但 GitHub 时常没有空闲机器，排队 15 分钟后任务被取消
+  # （actions/runner-images#15291）。Intel 机器好分，但慢很多。所以：
+  #   macos        先申请 Apple Silicon
+  #   macos-wait   看它 3 分钟内有没有分到机器
+  #   macos-intel  没分到时启动
+  # 两边打出来的都是 universal dmg（arm64 + x86_64），artifact 同名，有一个成功就能上传。
+  # 用了 Intel 的那次，macos 任务会显示为已取消，整次运行也就不是绿色的；包有没有发出去，看 ssh-deploy。
+  macos:
+    name: build (${{ matrix.platform }}, ${{ matrix.os }})
+    needs: [ test ]
+    runs-on: ${{ matrix.os }}
+    if: ${{ github.actor == github.repository_owner }}
+    strategy:
+      matrix:
+        include:
+          - platform: macos
+            os: macos-latest
+    steps: *build_steps
+
+  macos-wait:
+    name: Wait for Apple Silicon runner
+    needs: [ test ]
+    runs-on: ubuntu-latest
+    if: ${{ github.actor == github.repository_owner }}
+    permissions:
+      actions: read     # 查询本次运行里各任务的状态
+    outputs:
+      intel: ${{ steps.wait.outputs.intel }}
+    steps:
+      - name: Wait for the macos job to get a runner
+        id: wait
+        env:
+          GH_TOKEN: ${{ github.token }}
+          JOBS_API: repos/${{ github.repository }}/actions/runs/${{ github.run_id }}/attempts/${{ github.run_attempt }}/jobs?per_page=100
+        run: |
+          # 拿不准时（到点了还在排队、查不到状态）一律启用 Intel：多跑一台机器，好过没有 macOS 的包。
+          intel=true
+          last=
+          while [ "$SECONDS" -lt 180 ]; do
+            # 分到机器：有 runner，或者已经开始跑步骤。没分到就被取消的，两样都没有。
+            state=$(gh api "$JOBS_API" 2>/dev/null | jq -r '
+              [.jobs[] | select(.name | contains("macos-latest"))][0]
+              | if . == null then "unknown"
+                elif .status != "in_progress" and .status != "completed" then "queued"
+                elif (.runner_id // 0) > 0 or ((.steps // []) | length) > 0 then "assigned"
+                elif .status == "completed" then "gave_up"
+                else "queued" end' 2>/dev/null) || state=unknown
+            if [ "$state" != "$last" ]; then echo "${SECONDS}s: ${state:-unknown}"; last=$state; fi
+            case "$state" in
+              assigned) intel=false; break ;;
+              gave_up)  break ;;
+            esac
+            sleep 10
+          done
+          if [ "$intel" = true ]; then
+            echo "Apple Silicon 没有分到机器，启用 Intel"
+          else
+            echo "Apple Silicon 已分到机器，不启用 Intel"
+          fi
+          echo "intel=$intel" >> "$GITHUB_OUTPUT"
+
+  macos-intel:
+    name: build (${{ matrix.platform }}, ${{ matrix.os }})
+    needs: [ test, macos-wait ]
+    runs-on: ${{ matrix.os }}
+    # 写成 != 'false'：macos-wait 自己出错、没给出结果时也启用
+    if: ${{ !cancelled() && github.actor == github.repository_owner && needs.test.result == 'success' && needs.macos-wait.outputs.intel != 'false' }}
+    strategy:
+      matrix:
+        include:
+          - platform: macos
+            os: macos-26-intel
+    steps: *build_steps
+
   # ── SSH 上传 & Cleanup ───────────────────────────────────────────────
   ssh-deploy:
     name: SSH Upload & Cleanup
-    needs: [ build ]
+    needs: [ build, macos, macos-intel ]
     runs-on: ubuntu-latest
-    if: ${{ github.actor == github.repository_owner }}   # 与 build job 保持一致
+    # 要写 always()：两个 macOS 任务里通常有一个是「已取消」或「已跳过」，不写的话这里会跟着被跳过
+    if: ${{ always() && github.actor == github.repository_owner && needs.build.result == 'success' && (needs.macos.result == 'success' || needs.macos-intel.result == 'success') }}
     # 只在 ssh-deploy job 级别串行，不影响 build 矩阵并行
     concurrency:
       group: ssh-deploy-${{ github.repository }}
@@ -332,6 +405,19 @@ jobs:
         run: |
           find ./dist -type f | sed 's#.*/##; s/%/%25/g; s/^/::add-mask::/'
           find ./dist -type f -exec du -h {} + | sed -E 's#/[^/]*-(android|linux|macos|windows)([^/]*)$#/*-\1\2#'
+
+      # 缺平台时不上传。上传过的 artifact 会被删掉，事后再点「Re-run failed jobs」就只剩一部分，
+      # 不拦住的话，不完整的一份会盖掉 deploy_builds.json 里原来完整的记录。
+      - name: Check that every platform is there
+        run: |
+          missing=0
+          for p in android windows-amd64 linux-amd64 macos; do
+            if [ -z "$(find "./dist/artifact-$p" -type f 2>/dev/null)" ]; then
+              echo "❌ 缺少 $p 的安装包"
+              missing=1
+            fi
+          done
+          exit $missing
 
       - name: Install sshpass (ensure SSH upload works)
         run: sudo apt-get update && sudo apt-get install -y sshpass
