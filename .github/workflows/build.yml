@@ -67,8 +67,10 @@ jobs:
           - platform: android
             os: ubuntu-latest
           - platform: macos
-            os: macos-latest      # 在 Apple Silicon runner 上构建 universal dmg
-                                  # (arm64+x86_64)，单包通用，避免依赖稀缺的 Intel runner。
+            # 用 Intel runner：macos-latest（Apple Silicon）经常分不到机器，排队 15 分钟后被 GitHub
+            # 取消（actions/runner-images#15291），上传要等全部平台，其他平台的包也跟着发不出去。
+            # 产物不变，仍是 universal dmg (arm64+x86_64)：内核交叉编译两个架构后合并，应用本来就编两个架构。
+            os: macos-26-intel
           - platform: windows
             os: Windows-2022
             arch: amd64
