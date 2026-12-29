@@ -181,6 +181,8 @@ jobs:
           cache-dependency-path: core/go.sum
 
       # 失败时再跑一次，原因见 test 任务里的同名步骤
+      # Intel 不存 Flutter 缓存：各平台的缓存合计已有 8 GB 多，再加它这份（2 GB 多）就超过仓库的 10 GB 上限，
+      # 缓存会互相挤掉，所有平台都变慢。它只是后备，每次现下就行。
       - name: Setup Flutter
         id: flutter
         continue-on-error: true
@@ -188,7 +190,7 @@ jobs:
         with:
           channel: stable
           flutter-version: 3.44.4
-          cache: true
+          cache: ${{ matrix.os != 'macos-26-intel' }}
 
       - name: Setup Flutter (retry)
         if: steps.flutter.outcome == 'failure'
@@ -196,7 +198,7 @@ jobs:
         with:
           channel: stable
           flutter-version: 3.44.4
-          cache: true
+          cache: ${{ matrix.os != 'macos-26-intel' }}
 
       - name: Setup NDK
         if: matrix.platform == 'android'
@@ -306,6 +308,9 @@ jobs:
     needs: [ test ]
     runs-on: ${{ matrix.os }}
     if: ${{ github.actor == github.repository_owner }}
+    # ssh-deploy 要等两个 macOS 任务都结束：不设上限的话，这边卡住时 Intel 的包打好了也要等 6 小时。
+    # 平时 11 分钟左右；排队的时间不算在内。
+    timeout-minutes: 45
     strategy:
       matrix:
         include:
@@ -318,6 +323,7 @@ jobs:
     needs: [ test ]
     runs-on: ubuntu-latest
     if: ${{ github.actor == github.repository_owner }}
+    timeout-minutes: 10
     permissions:
       actions: read     # 查询本次运行里各任务的状态
     outputs:
@@ -333,12 +339,12 @@ jobs:
           intel=true
           last=
           while [ "$SECONDS" -lt 180 ]; do
-            # 分到机器：有 runner，或者已经开始跑步骤。没分到就被取消的，两样都没有。
-            state=$(gh api "$JOBS_API" 2>/dev/null | jq -r '
+            # 以真正开始跑步骤为准：GitHub 有时给任务指定了机器，但机器一直没上线，最后照样被取消。
+            state=$(timeout 20 gh api "$JOBS_API" 2>/dev/null | jq -r '
               [.jobs[] | select(.name | contains("macos-latest"))][0]
               | if . == null then "unknown"
                 elif .status != "in_progress" and .status != "completed" then "queued"
-                elif (.runner_id // 0) > 0 or ((.steps // []) | length) > 0 then "assigned"
+                elif ((.steps // []) | length) > 0 then "assigned"
                 elif .status == "completed" then "gave_up"
                 else "queued" end' 2>/dev/null) || state=unknown
             if [ "$state" != "$last" ]; then echo "${SECONDS}s: ${state:-unknown}"; last=$state; fi
@@ -361,6 +367,7 @@ jobs:
     runs-on: ${{ matrix.os }}
     # 写成 != 'false'：macos-wait 自己出错、没给出结果时也启用
     if: ${{ !cancelled() && github.actor == github.repository_owner && needs.test.result == 'success' && needs.macos-wait.outputs.intel != 'false' }}
+    timeout-minutes: 120    # 没有缓存时 45 分钟左右
     strategy:
       matrix:
         include:
