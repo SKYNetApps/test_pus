@@ -270,6 +270,7 @@ jobs:
 
       # Intel 启动之后，Apple Silicon 仍可能分到机器，而且会先打完。这时停下 Intel，不让上传白等它。
       # 查询放在后台：它卡住也不影响这边打包。
+      # 除了任务结果，还要看「Upload artifacts」这一步：macos 设了 continue-on-error，单看任务结果不可靠。
       - name: Build (stop when Apple Silicon finishes first)
         if: matrix.os == 'macos-26-intel'
         shell: bash
@@ -283,7 +284,8 @@ jobs:
           (
             while :; do
               result=$(gh api "$JOBS_API" 2>/dev/null | jq -r '
-                [.jobs[] | select(.name | contains("macos-latest"))][0].conclusion // empty' 2>/dev/null) || result=
+                [.jobs[] | select(.name | contains("macos-latest"))][0] | select(.conclusion == "success")
+                | .steps[]? | select(.name == "Upload artifacts") | .conclusion // empty' 2>/dev/null) || result=
               if [ "$result" = success ]; then
                 touch "$RUNNER_TEMP/apple_silicon_done"
                 kill -TERM -- "-$build" 2>/dev/null || true
@@ -343,7 +345,7 @@ jobs:
   #   macos-wait   看它 3 分钟内有没有分到机器
   #   macos-intel  没分到时启动；之后 Apple Silicon 又分到机器并先打完，它就停下
   # 两边打出来的都是 universal dmg（arm64 + x86_64），artifact 同名，有一个成功就能上传。
-  # 用了 Intel 的那次，macos 任务会显示为已取消，整次运行也就不是绿色的；包有没有发出去，看 ssh-deploy。
+  # macos 没成功不算整次失败（continue-on-error），有没有出齐四个平台的包由 ssh-deploy 检查，缺了就是红的。
   macos:
     name: build (${{ matrix.platform }}, ${{ matrix.os }})
     needs: [ test ]
@@ -352,6 +354,8 @@ jobs:
     # ssh-deploy 要等两个 macOS 任务都结束：不设上限的话，这边卡住时 Intel 的包打好了也要等 6 小时。
     # 平时 11 分钟左右；排队的时间不算在内。
     timeout-minutes: 45
+    # 没分到机器时有 Intel 顶上，不该让整次运行显示失败
+    continue-on-error: true
     strategy:
       matrix:
         include:
@@ -421,8 +425,10 @@ jobs:
     name: SSH Upload & Cleanup
     needs: [ build, macos, macos-intel ]
     runs-on: ubuntu-latest
-    # 要写 always()：两个 macOS 任务里通常有一个是「已取消」或「已跳过」，不写的话这里会跟着被跳过
-    if: ${{ always() && github.actor == github.repository_owner && needs.build.result == 'success' && (needs.macos.result == 'success' || needs.macos-intel.result == 'success') }}
+    # 要写 always()：两个 macOS 任务里通常有一个是「已取消」或「已跳过」，不写的话这里会跟着被跳过。
+    # 不看两个 macOS 任务的结果：macos 失败不会让整次运行变红，这里再跳过的话，没发包也显示成功。
+    # 有没有 macOS 的包，由下面「Check that every platform is there」判断。
+    if: ${{ always() && github.actor == github.repository_owner && needs.build.result == 'success' }}
     # 只在 ssh-deploy job 级别串行，不影响 build 矩阵并行。
     # queue: max 不能省：默认只留一个排队的，几次打包同时轮到上传时，先排队的会被后来的顶掉，包就发不出去。
     concurrency:
